@@ -28,7 +28,10 @@ local UPDATE_EVERY = 0.1         -- seconds between refreshes
 local LEARN_EVERY = 1            -- seconds between "am I swimming" checks
 local CURABLE = { Disease = true, Poison = true }
 
+local LONG_COOLDOWN = 45         -- more cooldown than this: Luffa was used, show the small view
 local forced = false             -- "/luffa test" preview
+local forcedCooldown = false     -- "/luffa test cd": preview the small on-cooldown view
+local compact = false            -- true while the small on-cooldown view is showing
 local lastError
 
 local function Print(msg)
@@ -333,12 +336,17 @@ frame:RegisterForClicks("LeftButtonUp")
 frame:Hide()
 
 frame:SetScript("OnClick", function()
-    if not IsShiftKeyDown() then EquipLuffa() end
+    -- No point equipping Luffa while it is on its long cooldown.
+    if not IsShiftKeyDown() and not compact then EquipLuffa() end
 end)
 frame:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetText("Luffa Helper")
-    GameTooltip:AddLine("Click to equip Luffa.", 1, 1, 1)
+    if compact then
+        GameTooltip:AddLine("Luffa is on cooldown.", 1, 1, 1)
+    else
+        GameTooltip:AddLine("Click to equip Luffa.", 1, 1, 1)
+    end
     GameTooltip:AddLine("Shift-drag to move.", 1, 1, 1)
     GameTooltip:Show()
 end)
@@ -347,7 +355,7 @@ frame:SetScript("OnLeave", function() GameTooltip:Hide() end)
 frame:SetScript("OnDragStart", function(self)
     if IsShiftKeyDown() then
         self:StartMoving()
-    else
+    elseif not compact then
         -- A click where the mouse slipped a little counts as a drag, and the
         -- game then skips OnClick, so treat it as the click it was meant to be.
         EquipLuffa()
@@ -372,7 +380,7 @@ fade:SetFromAlpha(1)
 fade:SetToAlpha(0.15)
 fade:SetDuration(0.6)
 frame:SetScript("OnShow", function()
-    pulse:Play()
+    if not compact then pulse:Play() end
     -- Ask the game for Luffa's real icon; keep the built-in one if it has none.
     local tex = C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(LUFFA_ID)
     if tex then frame.icon:SetTexture(tex) end
@@ -479,6 +487,24 @@ end
 local label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 label:SetWidth(320)
 
+-- The small view, used while Luffa is on its long cooldown: a still grey border,
+-- a greyed icon and smaller text, so it reads as "noted, nothing to do yet"
+-- rather than a call to action.
+local function SetCompact(on)
+    if on == compact then return end
+    compact = on
+    lookReady = nil                       -- make SetReadyLook repaint the border later
+    icon:SetDesaturated(on)
+    if on then
+        pulse:Stop()
+        glow:SetColorTexture(0.45, 0.45, 0.45, 1)
+        label:SetFontObject(GameFontHighlight)
+    else
+        label:SetFontObject(GameFontNormalLarge)
+        if frame:IsShown() then pulse:Play() end
+    end
+end
+
 -- Above the icon: the Diseases and Poisons Luffa would remove, each with a
 -- border in its debuff colour and its time left, under a caption naming it.
 local DEBUFF_SIZE, DEBUFF_GAP, MAX_DEBUFFS = 34, 8, 4
@@ -556,7 +582,10 @@ local RETARGET_EVERY = 0.5       -- seconds between nearest-water searches
 local ARRIVE_RADIUS = 6          -- yards; closer than this counts as "at the spot"
 local target = {}                -- north, west, inst, time of the current spot
 
-local function ShouldShow()
+-- What to show: "full" (icon, arrow, instructions), "cooldown" (the small view:
+-- Luffa is on its long cooldown, but you still have something it could remove),
+-- or nil (nothing).
+local function DisplayMode()
     if forced then
         -- Preview: scan real debuffs if out of combat, else show an example one.
         if not InCombat() then ScanCurables() else curableCount = 0 end
@@ -566,15 +595,39 @@ local function ShouldShow()
             curables[1] = entry
             entry.name, entry.icon, entry.kind, entry.left = "Example Disease", 134400, "Disease", 120
         end
-        return true
+        return forcedCooldown and "cooldown" or "full"
     end
-    if InCombat() or not HasLuffa() then return false end
+    if InCombat() or not HasLuffa() then return nil end
+    local cd = LuffaCooldownLeft()
+    local longest = ScanCurables()
+    -- Luffa was used recently: nothing to do yet, so only acknowledge the debuff.
+    -- The full view comes back once the cooldown is nearly over.
+    if cd > LONG_COOLDOWN then
+        return longest > MIN_REMAINING and "cooldown" or nil
+    end
     -- The 45 second rule only matters while Luffa is still in the bags. Once it
     -- is equipped, the debuff just has to outlast the remaining cooldown, so the
     -- icon stays up while you travel to water.
-    local need = LuffaCooldownLeft() + COOLDOWN_MARGIN
+    local need = cd + COOLDOWN_MARGIN
     if not LuffaEquipped() then need = math.max(MIN_REMAINING, need) end
-    return ScanCurables() > need
+    return longest > need and "full" or nil
+end
+
+-- Text for the small view.
+local function CooldownText()
+    local cd = LuffaCooldownLeft()
+    if cd <= 0 then cd = 180 end          -- preview with Luffa actually ready
+    local text = ("Luffa on cooldown: %d:%02d"):format(math.floor(cd / 60), math.floor(cd % 60))
+    local first = curables[1]
+    if curableCount > 0 and first then
+        local name = first.name or "it"
+        if first.left > cd + COOLDOWN_MARGIN then
+            text = text .. ("\n|cff40ff40Ready before %s wears off|r"):format(name)
+        else
+            text = text .. ("\n%s wears off first"):format(name)
+        end
+    end
+    return text
 end
 
 -- First line of the label: what to do about Luffa itself right now.
@@ -594,14 +647,22 @@ local function LuffaLine(inWater)
 end
 
 local function Refresh()
-    if not ShouldShow() then
+    local mode = DisplayMode()
+    if not mode then
         frame:Hide()
         SetUseButton(false)
         return
     end
+    SetCompact(mode == "cooldown")
     frame:Show()
     ShowDebuffs()
     ShowCooldown()
+    if compact then
+        SetUseButton(false)
+        ShowArrow(false)
+        label:SetText(CooldownText())
+        return
+    end
     local ready = LuffaEquipped() and LuffaCooldownLeft() == 0
     SetReadyLook(ready)
     SetUseButton(ready)
@@ -701,12 +762,19 @@ end)
 
 SLASH_LUFFAHELPER1 = "/luffa"
 SlashCmdList["LUFFAHELPER"] = function(msg)
-    local cmd = (msg or ""):lower():match("^%s*(%S*)")
+    local cmd, arg = (msg or ""):lower():match("^%s*(%S*)%s*(%S*)")
 
     if cmd == "test" then
-        forced = not forced
-        Print(forced and "preview ON (type /luffa test again to turn it off). Shift-drag the icon to move it."
-            or "preview off.")
+        -- "/luffa test" previews the full view, "/luffa test cd" the small one.
+        local wantCooldown = (arg == "cd")
+        if forced and forcedCooldown == wantCooldown then
+            forced = false
+            Print("preview off.")
+        else
+            forced, forcedCooldown = true, wantCooldown
+            Print((wantCooldown and "preview of the on-cooldown view ON" or "preview ON")
+                .. " (type the same command again to turn it off). Shift-drag the icon to move it.")
+        end
 
     elseif cmd == "mark" then
         local north, west, inst = PlayerPos()
@@ -768,6 +836,7 @@ SlashCmdList["LUFFAHELPER"] = function(msg)
     else
         Print("commands:")
         print("  /luffa test - preview the icon and arrow (shift-drag to move)")
+        print("  /luffa test cd - preview the small view shown while Luffa is on cooldown")
         print("  /luffa slot - choose which trinket slot Luffa is equipped into")
         print("  /luffa bad - hide the spot the arrow points at (no water there)")
         print("  /luffa reset - bring back all hidden spots")

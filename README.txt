@@ -33,6 +33,12 @@ What you see, from top to bottom:
 Once Luffa is equipped the 45 second rule no longer applies, so the icon stays
 up while you travel.
 
+If Luffa is on its 5 minute cooldown when you pick up a Disease or Poison,
+you get a small greyed-out version instead: the debuff, the Luffa icon with its
+cooldown, and a line saying whether Luffa will be ready before the debuff wears
+off. No arrow and nothing to click. The full version comes back when the
+cooldown is nearly over.
+
 Luffa goes into your top trinket slot. If you also use SurfNTurf, it goes into
 whichever trinket slot SurfNTurf is not using. /luffa slot changes this.
 
@@ -67,6 +73,7 @@ There is nothing to set up. The icon appears by itself when it is needed.
 
   /luffa test     Preview the icon and arrow. Hold Shift and drag the icon to
                   move it. Type it again to turn the preview off.
+  /luffa test cd  Preview the small version shown while Luffa is on cooldown.
   /luffa slot     Choose which trinket slot Luffa is equipped into
                   (automatic, top or bottom).
   /luffa bad      Hide the spot the arrow is pointing at, and anything within
